@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python:
     name: Python examples (compile + requirements)
@@ -159,3 +163,36 @@ jobs:
           chmod +x /tmp/gitleaks
           /tmp/gitleaks version
           /tmp/gitleaks git . --redact --no-banner --config .gitleaks.toml
+
+  ci-result:
+    # Single stable check name for branch protection, regardless of how the matrices expand.
+    name: CI result
+    needs: [python, javascript, shell, secret-scan]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          # Skipped jobs count as success for this required check.
+          # failure and cancelled still fail the aggregate.
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          results = json.loads(os.environ["RESULTS"])
+          if isinstance(results, dict):
+              results = list(results.values())
+          elif isinstance(results, str):
+              results = [results]
+          allowed = {"success", "skipped"}
+          bad = [result for result in results if result not in allowed]
+          if not results or bad:
+              print("::error::one or more CI jobs failed or were cancelled", file=sys.stderr)
+              sys.exit(1)
+          PY
